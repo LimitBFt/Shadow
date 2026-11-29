@@ -23,6 +23,7 @@ namespace ShadowPath.Shadow
         private MeshRenderer meshRenderer;
         private MeshCollider meshCollider;
         private Mesh runtimeMesh;
+        private bool lightBehindSurface;
         [SerializeField] private bool hasValidGeometry;
         [SerializeField] private int geometryVersion;
 
@@ -34,6 +35,15 @@ namespace ShadowPath.Shadow
         internal bool HasCurrentCollider => hasValidGeometry && meshCollider != null
             && meshCollider.enabled && gameObject.activeInHierarchy
             && meshCollider.sharedMesh == runtimeMesh && runtimeMesh != null;
+        internal bool IsIntentionallyAbsent { get; private set; }
+
+        internal bool HasCastingSideChanged()
+        {
+            if (caster == null || lightSource == null
+                || (!lightBehindSurface && caster.Mode != ShadowCaster.CastMode.SingleSidedSurface)) return false;
+            bool rejectsLight = !caster.AllowsProjection(lightSource.position, out _);
+            return rejectsLight != lightBehindSurface;
+        }
 
         public void SetVisualVisible(bool visible)
         {
@@ -59,6 +69,8 @@ namespace ShadowPath.Shadow
             this.surfaceOffset = surfaceOffset;
             this.thickness = thickness;
             this.hullEpsilon = hullEpsilon;
+            lightBehindSurface = false;
+            IsIntentionallyAbsent = false;
 
             ClearPublishedGeometryState();
             CacheComponents();
@@ -77,6 +89,8 @@ namespace ShadowPath.Shadow
 
         public bool Rebuild()
         {
+            IsIntentionallyAbsent = false;
+            lightBehindSurface = false;
             if (!TryPrepareForRebuild(out Mesh sourceMesh, out MeshFilter sourceMeshFilter))
             {
                 ClearGeneratedMesh();
@@ -87,6 +101,13 @@ namespace ShadowPath.Shadow
             hullPlanePoints.Clear();
 
             Vector3 lightPosition = lightSource.position;
+            if (!caster.AllowsProjection(lightPosition, out bool singleSided))
+            {
+                lightBehindSurface = true;
+                ClearGeneratedMesh(true);
+                return false;
+            }
+            float epsilon = caster.ProjectionHullEpsilon(hullEpsilon);
             Vector3 planePoint = projectionPlane.position;
             Vector3 planeNormal = projectionPlane.forward;
             Vector3 planeRight = projectionPlane.right;
@@ -113,7 +134,7 @@ namespace ShadowPath.Shadow
                         planeUp,
                         out Vector2 projectedPlanePoint,
                         out _,
-                        hullEpsilon))
+                        epsilon))
                 {
                     ClearGeneratedMesh();
                     return false;
@@ -122,9 +143,10 @@ namespace ShadowPath.Shadow
                 projectedPlanePoints.Add(projectedPlanePoint);
             }
 
-            if (ConvexHull2D.Calculate(projectedPlanePoints, hullPlanePoints, hullEpsilon) != ConvexHullResult.Success)
+            if (ConvexHull2D.Calculate(projectedPlanePoints, hullPlanePoints, epsilon) != ConvexHullResult.Success)
             {
-                ClearGeneratedMesh();
+                // Few or no forward intersections indicate a projection failure, rather than a flattened surface.
+                ClearGeneratedMesh(singleSided && projectedPlanePoints.Count >= 3);
                 return false;
             }
 
@@ -211,15 +233,10 @@ namespace ShadowPath.Shadow
             meshCollider.sharedMesh = generatedMesh;
         }
 
-        private void ClearGeneratedMesh()
+        private void ClearGeneratedMesh(bool intentionallyAbsent = false)
         {
             ClearPublishedGeometryState();
-
-            if (runtimeMesh != null)
-            {
-                runtimeMesh.Clear();
-            }
-
+            IsIntentionallyAbsent = intentionallyAbsent;
             CacheComponents();
             if (meshFilter != null && meshFilter.sharedMesh == runtimeMesh)
             {
@@ -229,7 +246,10 @@ namespace ShadowPath.Shadow
             if (meshCollider != null)
             {
                 meshCollider.sharedMesh = null;
+                if (intentionallyAbsent) meshCollider.enabled = false;
             }
+
+            if (runtimeMesh != null) runtimeMesh.Clear();
         }
 
         private void SetPublishedGeometry(IReadOnlyList<Vector2> hullPoints)

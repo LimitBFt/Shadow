@@ -27,8 +27,7 @@ namespace ShadowPath.Editor.Stars
                 Debug.LogWarning("URP Lit shader is required to create this panel.");
                 return;
             }
-            var wall = new Plane(plane.forward, plane.position);
-            if (!wall.Raycast(new Ray(light.transform.position, light.transform.forward), out float distance) || distance <= 0.3f)
+            if (!TryGetPlacement(plane, light, out Vector3 position))
             {
                 Debug.LogWarning("Aim Source Light forward at the Projection Plane before creating the cutout panel.");
                 return;
@@ -41,21 +40,57 @@ namespace ShadowPath.Editor.Stars
             AssetDatabase.CreateAsset(material, materialPath);
             AssetDatabase.SaveAssetIfDirty(material);
 
-            var root = new GameObject("StarCutoutPanel", typeof(MeshFilter), typeof(MeshRenderer),
-                typeof(ShadowCaster), typeof(BoxCollider));
+            var root = new GameObject("StarCutoutPanel");
             SceneManager.MoveGameObjectToScene(root, scene);
             int detectionLayer = LayerMask.NameToLayer("Occluder");
             if (detectionLayer >= 0) root.layer = detectionLayer;
-            root.transform.SetPositionAndRotation(light.transform.position + light.transform.forward * (distance * 0.5f), plane.rotation);
-            var renderer = root.GetComponent<MeshRenderer>();
-            renderer.sharedMaterial = material;
-            renderer.shadowCastingMode = ShadowCastingMode.On;
-            renderer.receiveShadows = true;
-            root.AddComponent<StarCutoutPanel>().RebuildMesh();
+            root.transform.SetPositionAndRotation(position, plane.rotation);
+            ConfigurePanel(root, material);
             Undo.RegisterCreatedObjectUndo(root, "Create Star Cutout Panel");
             EditorSceneManager.MarkSceneDirty(scene);
             Selection.activeGameObject = root;
             Debug.Log($"Created StarCutoutPanel. Material saved to {materialPath}. Include its layer in Shadow Caster Mask and the light's Culling Mask.", root);
+        }
+
+        internal static void ConfigurePanel(GameObject root, Material material)
+        {
+            if (!root.TryGetComponent<ShadowCaster>(out _)) root.AddComponent<ShadowCaster>();
+            var panel = root.GetComponent<StarCutoutPanel>() ?? root.AddComponent<StarCutoutPanel>();
+            var renderer = root.GetComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = ShadowCastingMode.On;
+            renderer.receiveShadows = true;
+            ApplyNewPanelDefaults(panel);
+        }
+
+        internal static void ApplyNewPanelDefaults(StarCutoutPanel panel)
+        {
+            var settings = new SerializedObject(panel);
+            settings.FindProperty("panelThickness").floatValue = 0.005f;
+            var detection = settings.FindProperty("detectionThickness");
+            if (detection.floatValue <= 0f) detection.floatValue = 0.15f;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            panel.RebuildMesh();
+            if (PrefabUtility.IsPartOfPrefabInstance(panel))
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(panel);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(panel.GetComponent<BoxCollider>());
+            }
+        }
+
+        internal static bool TryGetPlacement(Transform plane, Light light, out Vector3 position)
+        {
+            position = default;
+            if (plane == null || light == null || (light.type != LightType.Point && light.type != LightType.Spot))
+                return false;
+
+            var wall = new Plane(plane.forward, plane.position);
+            if (!wall.Raycast(new Ray(light.transform.position, light.transform.forward), out float distance)
+                || distance <= 0.3f)
+                return false;
+
+            position = light.transform.position + light.transform.forward * (distance * 0.5f);
+            return true;
         }
 
         private static bool TryFindEnvironment(Scene scene, out Transform plane, out Light light)

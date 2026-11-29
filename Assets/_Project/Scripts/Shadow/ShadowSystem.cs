@@ -103,8 +103,9 @@ namespace ShadowPath.Shadow
             {
                 GeneratedShadow shadow = pair.Value;
                 int previousVersion = shadow != null ? shadow.GeometryVersion : -1;
-                if (shadow == null || !shadow.Rebuild() || !shadow.HasCurrentCollider
-                    || shadow.GeometryVersion == previousVersion)
+                bool rebuilt = shadow != null && shadow.Rebuild();
+                if (shadow == null || (!shadow.IsIntentionallyAbsent
+                    && (!rebuilt || !shadow.HasCurrentCollider || shadow.GeometryVersion == previousVersion)))
                 {
                     failureReason = "GeneratedShadow mesh/collider rebuild failed.";
                     return false;
@@ -184,7 +185,8 @@ namespace ShadowPath.Shadow
             {
                 ShadowCaster caster = pair.Key;
                 GeneratedShadow generatedShadow = pair.Value;
-                if (caster == null || generatedShadow == null || !HasCasterTransformChanged(caster))
+                if (caster == null || generatedShadow == null
+                    || (!HasCasterTransformChanged(caster) && !generatedShadow.HasCastingSideChanged()))
                 {
                     continue;
                 }

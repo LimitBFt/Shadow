@@ -10,9 +10,12 @@ namespace ShadowPath.Stars
     public class StarCutoutPanel : MonoBehaviour
     {
         private const float Border = 0.05f;
+        public const int HolePointCount = 10;
         [SerializeField] private float panelWidth = 3f;
         [SerializeField] private float panelHeight = 3f;
-        [SerializeField] private float panelThickness = 0.15f;
+        [SerializeField, Min(0.001f)] private float panelThickness = 0.15f;
+        [SerializeField, Min(0f), Tooltip("Depth of the detection BoxCollider. Zero uses the visual thickness for legacy panels.")]
+        private float detectionThickness;
         [SerializeField] private float starOuterRadius = 0.85f;
         [SerializeField, Range(0.2f, 0.8f)] private float starInnerRatio = 0.45f;
         [SerializeField] private float starRotationDegrees;
@@ -36,9 +39,10 @@ namespace ShadowPath.Stars
 
         public void RebuildMesh()
         {
-            panelWidth = SafeClamp(panelWidth, 0.2f, 100f, 3f);
-            panelHeight = SafeClamp(panelHeight, 0.2f, 100f, 3f);
-            panelThickness = SafeClamp(panelThickness, 0.001f, 10f, 0.15f);
+            Vector3 size = GeometrySize;
+            panelWidth = size.x;
+            panelHeight = size.y;
+            panelThickness = size.z;
             starOuterRadius = SafeClamp(starOuterRadius, 0.01f,
                 Mathf.Min(panelWidth, panelHeight) * 0.5f - Border, 0.85f);
             starInnerRatio = SafeClamp(starInnerRatio, 0.2f, 0.8f, 0.45f);
@@ -51,7 +55,8 @@ namespace ShadowPath.Stars
 
             BoxCollider detection = GetComponent<BoxCollider>();
             detection.center = Vector3.zero;
-            detection.size = new Vector3(panelWidth, panelHeight, panelThickness);
+            float detectionDepth = SafeClamp(detectionThickness, 0f, 10f, 0f);
+            detection.size = new Vector3(panelWidth, panelHeight, detectionDepth > 0f ? detectionDepth : panelThickness);
             detection.isTrigger = false;
             // OverlapSphere queries still find this collider. Contact pairs are excluded.
             detection.includeLayers = 0;
@@ -71,19 +76,40 @@ namespace ShadowPath.Stars
         private static float SafeClamp(float value, float minimum, float maximum, float fallback) =>
             Mathf.Clamp(float.IsNaN(value) || float.IsInfinity(value) ? fallback : value, minimum, maximum);
 
+        public Vector3 GeometrySize => new Vector3(SafeClamp(panelWidth, 0.2f, 100f, 3f),
+            SafeClamp(panelHeight, 0.2f, 100f, 3f), SafeClamp(panelThickness, 0.001f, 10f, 0.15f));
+
+        // The aperture uses the same XY profile on both faces. Return its mid-plane outline.
+        public void GetHoleOutline(Vector2[] points)
+        {
+            if (points == null || points.Length < HolePointCount)
+                throw new ArgumentException("Provide space for ten aperture vertices.", nameof(points));
+            Vector3 size = GeometrySize;
+            float radius = SafeClamp(starOuterRadius, 0.01f, Mathf.Min(size.x, size.y) * 0.5f - Border, 0.85f);
+            float ratio = SafeClamp(starInnerRatio, 0.2f, 0.8f, 0.45f);
+            float rotation = SafeClamp(starRotationDegrees, -360000f, 360000f, 0f) % 360f;
+            for (int i = 0; i < HolePointCount; i++)
+            {
+                double angle = HoleAngle(rotation, i);
+                points[i] = new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)) * (i % 2 == 0 ? radius : radius * ratio);
+            }
+        }
+
+        private static double HoleAngle(float rotation, int index)
+        {
+            double fullTurn = Math.PI * 2d;
+            double angle = (Math.PI * 0.5d + rotation * Math.PI / 180d + index * fullTurn / HolePointCount) % fullTurn;
+            return angle < 0d ? angle + fullTurn : angle;
+        }
+
         private void BuildGeometry(Mesh mesh)
         {
             const double fullTurn = Math.PI * 2d;
-            var star = new Vector2[10];
+            var star = new Vector2[HolePointCount];
+            GetHoleOutline(star);
             var angles = new List<double>(14);
             for (int i = 0; i < star.Length; i++)
-            {
-                double angle = (Math.PI * 0.5d + starRotationDegrees * Math.PI / 180d + i * fullTurn / 10d) % fullTurn;
-                if (angle < 0d) angle += fullTurn;
-                float radius = i % 2 == 0 ? starOuterRadius : starOuterRadius * starInnerRatio;
-                star[i] = new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)) * radius;
-                angles.Add(angle);
-            }
+                angles.Add(HoleAngle(starRotationDegrees, i));
 
             float halfWidth = panelWidth * 0.5f;
             float halfHeight = panelHeight * 0.5f;
